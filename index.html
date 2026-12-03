@@ -610,9 +610,10 @@
 <script src="answer-model.js?v=20261013"></script>
 <script src="answer-grader.js?v=20261013"></script>
 <script src="analysis.js?v=20261013"></script>
-<script src="data-store.js?v=20261013"></script>
 <script>window.SIMP_EXPECT = (location.hash === '#admin' || /[?&]admin\b/.test(location.search) || /[?&]preview=1\b/.test(location.search)) ? '__off__' : 'problem-solving';</script>
-<script src="/simulation/prefill.js" defer></script>
+<script src="/simulation/prefill.js?v=20261203-profile"></script>
+<script src="data-store.js?v=20261203-profile"></script>
+
 
 <script>
 // ============================================================
@@ -898,7 +899,6 @@ async function handleSubmitRule() {
   playerAttempts = guesses.length;
   
   saveResponse(rule, confidence, guesses.length);
-  if (!IS_TEST_ROUND && !IS_PREVIEW && window.simpMarkCompleted) window.simpMarkCompleted();
   gameState = 'done';
   ['input-section','rule-section','step-desc'].forEach(id => document.getElementById(id).classList.add('hidden'));
   const el = document.getElementById('outcome-section');
@@ -2118,7 +2118,7 @@ function loadPriorResponses(){
 function saveResponse(rule,conf,numAttempts){
   if(submitted)return;submitted=true;
   const body={submissionId:crypto.randomUUID(),analysisVersion:ProblemAnalysis.VERSION,rule,confidence:conf,events:guesses.map((g,i)=>({index:i+1,nums:g.nums,passes:g.passes}))};
-  const save=()=>ProblemStore.save(body).then(()=>showToast('Response recorded ✓')).catch(()=>{showToast('Could not confirm saving. Use Retry saving.',6000);const host=document.getElementById('outcome-section');if(!host.querySelector('[data-retry-save]')){const button=document.createElement('button');button.dataset.retrySave='true';button.className='pdf-btn';button.textContent='Retry saving';button.onclick=()=>{button.remove();save();};host.prepend(button);}});
+  const save=()=>ProblemStore.save(body).then(()=>{showToast('Response recorded ✓');if(window.simpMarkCompleted)window.simpMarkCompleted();}).catch(()=>{showToast('Could not confirm saving. Use Retry saving.',6000);const host=document.getElementById('outcome-section');if(!host.querySelector('[data-retry-save]')){const button=document.createElement('button');button.dataset.retrySave='true';button.className='pdf-btn';button.textContent='Retry saving';button.onclick=()=>{button.remove();save();};host.prepend(button);}});
   return save();
 }
 
@@ -2778,6 +2778,7 @@ function initAdmin() {
       <div class="admin-status" id="admin-status">Loading data from the Google Sheet…</div>
       <div class="admin-actions">
         <button class="pdf-btn" id="admin-download" disabled><span class="btn-icon">↓</span> <span id="admin-download-label">Download CSV</span></button>
+        <button class="pdf-btn" id="admin-download-registration">Download CSV with registration</button>
         <button type="button" class="admin-refresh" id="admin-refresh">⟳ Refresh data</button>
         <button type="button" class="admin-refresh" id="admin-testround" title="Play the game exactly as a student would, in a private sandbox — your response is NOT saved to the Google Sheet.">🧪 Test round</button>
       </div>
@@ -2817,6 +2818,7 @@ function initAdmin() {
   ['admin-from','admin-to'].forEach(id =>
     document.getElementById(id).addEventListener('change', () => { adminMarkPreset(null); adminRender(); }));
   document.getElementById('admin-download').addEventListener('click', adminDownloadCSV);
+  document.getElementById('admin-download-registration').addEventListener('click', adminDownloadRegistration);
   document.getElementById('admin-refresh').addEventListener('click', () => adminLoadData(true));
   // 🧪 Test round: the participant game in a private sandbox that logs nothing.
   document.getElementById('admin-testround').addEventListener('click', () =>
@@ -2930,15 +2932,16 @@ function adminRender() {
 
 }
 
-function adminDownloadCSV() {
+function adminDownloadCSV(exportData) {
   const { rows, filtered, from, to } = adminFilteredRows();
   if (!rows.length) return;
+  const data = exportData && Array.isArray(exportData.rows) ? exportData : { headers: ADMIN.headers, rows };
   const esc = v => {
     v = String(v == null ? '' : v);
     return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   };
-  const lines = [ADMIN.headers.map(esc).join(',')];
-  rows.forEach(r => lines.push(ADMIN.headers.map((_, i) => esc(r[i] !== undefined ? r[i] : '')).join(',')));
+  const lines = [data.headers.map(esc).join(',')];
+  data.rows.forEach(r => lines.push(data.headers.map((_, i) => esc(r[i] !== undefined ? r[i] : '')).join(',')));
 
   let name = 'problem-solving-data';
   name += filtered
@@ -2957,6 +2960,36 @@ function adminDownloadCSV() {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
   showToast(`Downloaded ${rows.length} response${rows.length !== 1 ? 's' : ''} ✓`);
+}
+
+async function adminDownloadRegistration() {
+  const trigger = document.getElementById('admin-download-registration');
+  if (trigger.disabled) return;
+  if (!ADMIN.loaded || !adminFilteredRows().rows.length) { showToast('Load responses first.'); return; }
+  trigger.disabled = true;
+  const download = async credentials => {
+    const profiles = await ProblemStore.loadPrivateProfiles(credentials);
+    const data = ProblemStore.withProfiles({ headers: ADMIN.headers, rows: adminFilteredRows().rows }, profiles);
+    adminDownloadCSV(data);
+  };
+  let credentials;
+  try { credentials = JSON.parse(sessionStorage.getItem('simp:admin-creds') || localStorage.getItem('simp:admin-creds') || 'null'); } catch (_) {}
+  if (credentials) {
+    try { await download(credentials); trigger.disabled = false; return; } catch (_) {}
+  }
+  const dialog = document.createElement('dialog');
+  dialog.style.cssText = 'max-width:440px;width:90%;padding:24px;border-radius:12px';
+  dialog.innerHTML = '<form><h2>Instructor sign-in</h2><p>Registration data is private. Sign in with your simulation platform instructor account to include it in this download.</p><p><label>Email <input name="email" type="email" required autocomplete="username"></label></p><p><label>Password <input name="pass" type="password" required autocomplete="current-password"></label></p><p role="alert"></p><button type="submit" class="pdf-btn">Sign in and download</button> <button type="button" class="pdf-btn" data-cancel>Cancel</button></form>';
+  dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => { trigger.disabled = false; dialog.remove(); });
+  dialog.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.target, submit = form.querySelector('[type=submit]');
+    submit.disabled = true; form.querySelector('[role=alert]').textContent = 'Preparing download…';
+    try { await download({ email: form.elements.email.value.trim(), pass: form.elements.pass.value }); dialog.close(); }
+    catch (_) { form.querySelector('[role=alert]').textContent = 'Could not load private registration data. Check your instructor credentials and connection.'; submit.disabled = false; }
+  };
+  document.body.appendChild(dialog); dialog.showModal();
 }
 
 // Init

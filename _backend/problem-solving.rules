@@ -22,3 +22,17 @@ match /problemSolvingResponses/{id} {
     && request.resource.data.analysisVersion == 'evidence-2026-10-13';
   allow update, delete: if false;
 }
+// Requires the platform's isAdmin() helper.
+match /problemSolvingProfiles/{id} {
+  allow get: if isAdmin() || (request.auth != null && resource.data.owner == request.auth.uid);
+  allow list: if isAdmin();
+  allow create: if request.auth != null
+    && id.matches('[a-zA-Z0-9-]{20,80}')
+    && request.resource.data.keys().hasOnly(['owner', 'profileJson'])
+    && request.resource.data.owner == request.auth.uid
+    && getAfter(/databases/$(database)/documents/problemSolvingResponses/$(id)).data.owner == request.auth.uid
+    && request.resource.data.profileJson is string
+    && request.resource.data.profileJson.size() > 2
+    && request.resource.data.profileJson.size() <= 16000;
+  allow update, delete: if false;
+}

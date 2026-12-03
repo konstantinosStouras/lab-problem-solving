@@ -69,7 +69,7 @@ const AnalysisView = (() => {
   function saveStatus(text) {state.save=text;const e=document.getElementById('analysis-save');if(e){e.textContent=text;if(state.retry){const button=document.createElement('button');button.type='button';button.textContent='Retry saving';button.className='pdf-btn';button.addEventListener('click',retrySave);e.append(' ',button);}}}
   async function retrySave(){
     state.retry=false;saveStatus('Saving your response…');
-    try{await ProblemStore.save(state.pending);saveStatus('Response saved.');}
+    try{await ProblemStore.save(state.pending);saveStatus('Response saved.');if(window.simpMarkCompleted)window.simpMarkCompleted();}
     catch{state.retry=true;saveStatus('Save could not be confirmed. Retry saving or keep your PDF as a record.');}
   }
   async function save(rule, conf, numAttempts) {
