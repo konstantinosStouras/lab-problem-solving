@@ -611,8 +611,8 @@
 <script src="answer-grader.js?v=20261013"></script>
 <script src="analysis.js?v=20261013"></script>
 <script>window.SIMP_EXPECT = (location.hash === '#admin' || /[?&]admin\b/.test(location.search) || /[?&]preview=1\b/.test(location.search)) ? '__off__' : 'problem-solving';</script>
-<script src="/simulation/prefill.js?v=20261203-profile"></script>
-<script src="data-store.js?v=20261203-profile"></script>
+<script src="/simulation/prefill.js?v=20261204-reopen"></script>
+<script src="data-store.js?v=20261204-reopen"></script>
 
 
 <script>
@@ -626,6 +626,21 @@ let confidence = null;
 let gameState = 'playing';
 let submitted = false;
 let playerAttempts = 0;
+let cloudReady=false,restoringProgress=false,progressTimer=null,pendingBody=null;
+function progressState(){return{guesses,confidence,rule:document.getElementById('rule-input').value,done:gameState==='done',pendingBody,platform:pendingBody?.platform||ProblemStore.platformProfile()};}
+function checkpoint(){if(!cloudReady||restoringProgress)return;clearTimeout(progressTimer);progressTimer=setTimeout(()=>ProblemStore.saveProgress(progressState()).catch(e=>showToast(e.message,8000)),400);}
+window.addEventListener('DOMContentLoaded',async()=>{
+ if(!IS_TEST_ROUND&&new URLSearchParams(location.search).has('simpLaunch')&&!window.simpReadHandoff?.('problem-solving')){gameState='blocked';document.getElementById('check-btn').disabled=true;document.getElementById('submit-btn').disabled=true;document.getElementById('step-desc').textContent='Return to the Simulation Platform and launch this activity again. Your saved work has been kept.';return;}
+ if(!window.simpReadHandoff?.('problem-solving')||IS_TEST_ROUND)return;
+ document.getElementById('check-btn').disabled=true;gameState='loading';
+ try{const saved=await ProblemStore.loadProgress();restoringProgress=true;gameState='playing';if(saved){
+   pendingBody=saved.pendingBody||null;for(const guess of saved.guesses||[]){guess.nums.forEach((v,i)=>document.getElementById('n'+i).value=v);handleCheck();}
+   confidence=saved.confidence;document.getElementById('rule-input').value=saved.rule||'';document.querySelectorAll('input[name="confidence"]').forEach(r=>r.checked=Number(r.value)===confidence);
+   if(saved.done){gameState='done';['input-section','rule-section','step-desc'].forEach(id=>document.getElementById(id).classList.add('hidden'));const host=document.getElementById('outcome-section');host.classList.remove('hidden');host.innerHTML=buildOutcomeHTML(saved.rule,saved.confidence);await showClassResults();}
+ }cloudReady=true;restoringProgress=false;updateCheckBtn();updateSubmitBtn();
+ }catch(e){gameState='blocked';document.getElementById('step-desc').textContent=e.message;document.getElementById('check-btn').disabled=true;}
+ document.getElementById('rule-input').addEventListener('input',checkpoint);
+});
 
 const RULE_ANSWER = 'any three numbers in strictly increasing order';
 
@@ -664,6 +679,7 @@ function updateCheckBtn() {
   const inputs = [document.getElementById('n0'), document.getElementById('n1'), document.getElementById('n2')];
   const allValid = inputs.every(inp => ProblemAnalysis.number(inp.value) !== null);
   document.getElementById('check-btn').classList.toggle('active', allValid);
+  document.getElementById('check-btn').disabled = gameState !== 'playing';
 }
 
 function updateSubmitBtn() {
@@ -671,7 +687,7 @@ function updateSubmitBtn() {
   document.getElementById('submit-btn').disabled = !rule || confidence === null || guesses.length === 0 || gameState !== 'playing';
 }
 
-function setConfidence(val) { confidence = val; updateSubmitBtn(); }
+function setConfidence(val) { confidence = val; updateSubmitBtn(); checkpoint(); }
 
 function handleCheck() {
   if (guesses.length >= 250) { showToast('This round has reached 250 tests. Please submit your rule.'); return; }
@@ -684,7 +700,7 @@ function handleCheck() {
     return;
   }
   const passes = checkRule(nums[0], nums[1], nums[2]);
-  guesses.push({ nums, passes });
+  guesses.push({ nums, passes }); checkpoint();
 
   const list = document.getElementById('guesses-list');
   const row = document.createElement('div');
@@ -898,7 +914,7 @@ async function handleSubmitRule() {
   document.getElementById('submit-btn').textContent = 'Preparing your report…';
   playerAttempts = guesses.length;
   
-  saveResponse(rule, confidence, guesses.length);
+  try{await saveResponse(rule,confidence,guesses.length);}catch(error){submitted=false;gameState='playing';document.getElementById('submit-btn').textContent='Submit my answer';updateSubmitBtn();return;}
   gameState = 'done';
   ['input-section','rule-section','step-desc'].forEach(id => document.getElementById(id).classList.add('hidden'));
   const el = document.getElementById('outcome-section');
@@ -2117,8 +2133,9 @@ function loadPriorResponses(){
 }
 function saveResponse(rule,conf,numAttempts){
   if(submitted)return;submitted=true;
-  const body={submissionId:crypto.randomUUID(),analysisVersion:ProblemAnalysis.VERSION,rule,confidence:conf,events:guesses.map((g,i)=>({index:i+1,nums:g.nums,passes:g.passes}))};
-  const save=()=>ProblemStore.save(body).then(()=>{showToast('Response recorded ✓');if(window.simpMarkCompleted)window.simpMarkCompleted();}).catch(()=>{showToast('Could not confirm saving. Use Retry saving.',6000);const host=document.getElementById('outcome-section');if(!host.querySelector('[data-retry-save]')){const button=document.createElement('button');button.dataset.retrySave='true';button.className='pdf-btn';button.textContent='Retry saving';button.onclick=()=>{button.remove();save();};host.prepend(button);}});
+  const body=pendingBody||{submissionId:crypto.randomUUID(),analysisVersion:ProblemAnalysis.VERSION,rule,confidence:conf,events:guesses.map((g,i)=>({index:i+1,nums:g.nums,passes:g.passes}))};
+  pendingBody=body;if(!Object.prototype.hasOwnProperty.call(body,'platform'))body.platform=ProblemStore.platformProfile();
+  const save=async()=>{if(cloudReady)await ProblemStore.saveProgress(progressState());return ProblemStore.save(body).then(async()=>{if(cloudReady)await ProblemStore.saveProgress({...progressState(),done:true});showToast('Response recorded ✓');if(window.simpMarkCompleted)window.simpMarkCompleted();}).catch(()=>{showToast('Could not confirm saving. Use Retry saving.',6000);const host=document.getElementById('outcome-section');if(!host.querySelector('[data-retry-save]')){const button=document.createElement('button');button.dataset.retrySave='true';button.className='pdf-btn';button.textContent='Retry saving';button.onclick=()=>{button.remove();save();};host.prepend(button);}throw Error('Save was not confirmed. Please retry.');});};
   return save();
 }
 
